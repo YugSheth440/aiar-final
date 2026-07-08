@@ -21,9 +21,11 @@ import {
   LayoutGrid,
   ScanLine,
   Mic,
+  BookOpen,
 } from 'lucide-react-native';
 import { useWorkflowStore } from '../../store/workflowStore';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { router } from 'expo-router';
 
 // ── Premium iOS-style glass button ─────────────────────────────
 function GlassBtn({
@@ -234,6 +236,8 @@ export function LeftControls() {
         <GlassBtn onPress={toggleFacing} size={48}>
           <RefreshCcw color="rgba(255,255,255,0.88)" size={19} strokeWidth={2.2} />
         </GlassBtn>
+
+
 
         {/* ── Separator ── */}
         <View style={styles.sep} />

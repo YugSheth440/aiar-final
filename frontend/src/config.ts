@@ -9,7 +9,7 @@ const getDevHost = (): string => {
     const match = scriptURL.match(/^[a-z]+:\/\/([^\/:]+)/i);
     if (match && match[1]) {
       const host = match[1];
-      if (host && host !== 'localhost' && host !== '127.0.0.1' && !host.startsWith('172.')) {
+      if (host && host !== 'localhost' && host !== '127.0.0.1') {
         return host;
       }
     }
@@ -50,7 +50,7 @@ const getDevHost = (): string => {
 const devHost = getDevHost();
 
 // Dynamic resolution: prefer dynamic Metro host if found, then env variable, then default fallback.
-export const BACKEND_HOST = devHost || process.env.EXPO_PUBLIC_BACKEND_IP || '192.168.0.15';
+export const BACKEND_HOST = devHost || process.env.EXPO_PUBLIC_BACKEND_IP || '10.104.181.165';
 export const BACKEND_PORT = process.env.EXPO_PUBLIC_BACKEND_PORT || '8000';
 
 export const BACKEND_URL = `http://${BACKEND_HOST}:${BACKEND_PORT}`;

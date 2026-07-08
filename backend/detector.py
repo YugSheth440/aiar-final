@@ -959,6 +959,125 @@ Rules:
             "message": f"Analysis unavailable: {reason}",
         }
 
+    # ──────────────────────────────────────────────────────────────
+    # Guide Mode – Equipment + Parts Detection with Bounding Boxes
+    # ──────────────────────────────────────────────────────────────
+    def detect_equipment_guide(self, image_b64: str) -> dict:
+        """
+        Detect the primary equipment and all visible parts with pixel bounding boxes.
+        Uses Mistral Pixtral as primary VLM, falls back to Groq Vision on failure.
+
+        Returns:
+            {
+                "equipment": str,
+                "equipment_bbox": [x1, y1, x2, y2],
+                "parts": [{"name": str, "bbox": [x1, y1, x2, y2]}, ...],
+                "vlm_used": "mistral" | "groq",
+                "vlm_jpeg_b64": str,   # 768px downscaled image the VLM saw
+                "vlm_image_w": int,    # width of that image
+                "vlm_image_h": int,    # height of that image
+            }
+        """
+        from guide.prompts import GUIDE_DETECTION_PROMPT
+        import re
+        import base64 as _base64
+        from PIL import Image as _Image
+        import io as _io
+
+        jpeg_b64 = self._ensure_jpeg(image_b64)
+
+        # ── Get actual pixel dimensions of the image the VLM will see ─────────
+        try:
+            raw_bytes = _base64.b64decode(jpeg_b64)
+            vlm_img = _Image.open(_io.BytesIO(raw_bytes))
+            vlm_w, vlm_h = vlm_img.size
+        except Exception:
+            vlm_w, vlm_h = 768, 768  # safe fallback
+
+        def _normalize_coords(bbox: list) -> list:
+            """Ensure coordinates are floats in [0.0, 1.0] range."""
+            try:
+                vals = [float(v) for v in bbox]
+                # If any value is > 1.0, assume it is on [0, 1000] scale
+                if any(v > 1.0 for v in vals):
+                    return [max(0.0, min(v / 1000.0, 1.0)) for v in vals]
+                return [max(0.0, min(v, 1.0)) for v in vals]
+            except Exception:
+                return vals
+
+        def _parse_vlm_response(raw: str) -> dict | None:
+            """Strip markdown fences and parse JSON. Returns None if invalid."""
+            try:
+                # Strip ```json ... ``` or ``` ... ``` fences
+                clean = re.sub(r"```(?:json)?", "", raw).replace("```", "").strip()
+                # Find the outermost JSON object
+                start = clean.find("{")
+                end = clean.rfind("}") + 1
+                if start == -1 or end == 0:
+                    return None
+                data = json.loads(clean[start:end])
+                
+                # Normalize equipment bbox
+                if not data.get("equipment_bbox") or len(data["equipment_bbox"]) != 4:
+                    return None
+                data["equipment_bbox"] = _normalize_coords(data["equipment_bbox"])
+
+                if not isinstance(data.get("parts"), list) or len(data["parts"]) == 0:
+                    return None
+
+                # Normalize parts bboxes
+                valid_parts = []
+                for p in data["parts"]:
+                    if isinstance(p.get("bbox"), list) and len(p["bbox"]) == 4:
+                        p["bbox"] = _normalize_coords(p["bbox"])
+                        valid_parts.append(p)
+                
+                if not valid_parts:
+                    return None
+                data["parts"] = valid_parts
+                return data
+            except Exception:
+                return None
+
+
+        def _finalise(parsed: dict, used: str) -> dict:
+            """Attach image metadata before returning."""
+            parsed["vlm_used"]     = used
+            parsed["vlm_jpeg_b64"] = jpeg_b64   # 768px image — segmentation uses this
+            parsed["vlm_image_w"]  = vlm_w
+            parsed["vlm_image_h"]  = vlm_h
+            return parsed
+
+        # ── Attempt 1: Mistral Pixtral ────────────────────────────────────────
+        vlm_used = "mistral"
+        try:
+            raw = self._call_pixtral_vlm(jpeg_b64, GUIDE_DETECTION_PROMPT)
+            parsed = _parse_vlm_response(raw)
+            if parsed:
+                print(f"[Guide] Mistral detected: '{parsed['equipment']}' with {len(parsed['parts'])} parts. VLM image: {vlm_w}x{vlm_h}")
+                return _finalise(parsed, vlm_used)
+            else:
+                print("[Guide] Mistral response invalid JSON/schema. Falling back to Groq Vision.")
+        except Exception as e:
+            print(f"[Guide] Mistral call failed: {e}. Falling back to Groq Vision.")
+
+        # ── Attempt 2: Groq Vision (Llama-4 Scout) ────────────────────────────
+        vlm_used = "groq"
+        try:
+            raw = self._call_groq_vision(jpeg_b64, GUIDE_DETECTION_PROMPT)
+            parsed = _parse_vlm_response(raw)
+            if parsed:
+                print(f"[Guide] Groq Vision detected: '{parsed['equipment']}' with {len(parsed['parts'])} parts.")
+                return _finalise(parsed, vlm_used)
+            else:
+                print("[Guide] Groq Vision response also invalid. Raising error.")
+        except Exception as e:
+            print(f"[Guide] Groq Vision also failed: {e}.")
+
+        raise RuntimeError(
+            "Guide Mode detection failed: both Mistral and Groq Vision returned invalid responses."
+        )
+
     def identify_device(self, image_b64: str, device_context: dict) -> dict:
         """Identify ANY electrical/electronic/mechanical device in the image."""
         try:

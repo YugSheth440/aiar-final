@@ -77,7 +77,7 @@ export function CameraView() {
           const photo = await ref.takePictureAsync({
             quality: 0.5,
             base64: true,
-            skipProcessing: true,
+            skipProcessing: false,
             shutterSound: false,
           });
           if (!photo) throw new Error('Failed to capture image in Expo Go adapter');

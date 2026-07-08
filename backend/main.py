@@ -458,6 +458,79 @@ async def guide_endpoint(req: GuideRequest):
         return {"event": "error", "message": str(e)}
 
 
+# ── Guide Mode: Equipment Detection + Segmentation ────────────────────────────
+class GuideDetectRequest(BaseModel):
+    image_b64: str
+    session_id: str = "default"
+
+
+@app.post("/mode/guide-detect")
+async def guide_detect_endpoint(req: GuideDetectRequest):
+    """
+    Guide Mode pipeline:
+    1. VLM detects equipment name + bounding boxes (Mistral → Groq fallback)
+    2. OpenCV GrabCut segments the equipment → transparent PNG
+    Returns combined JSON with equipment info, parts, and transparent PNG.
+    """
+    import uuid as _uuid
+    try:
+        detector = get_detector()
+
+        # Step 1 — VLM Equipment + Parts Detection (must finish before segmentation)
+        logger.info("[GuideDetect] Step 1: VLM equipment detection starting...")
+        detection = await asyncio.to_thread(
+            detector.detect_equipment_guide,
+            req.image_b64,
+        )
+        logger.info(
+            f"[GuideDetect] VLM done — '{detection['equipment']}' "
+            f"({len(detection['parts'])} parts) via {detection['vlm_used']} "
+            f"VLM image: {detection['vlm_image_w']}x{detection['vlm_image_h']}"
+        )
+
+        # Step 2 — Scale normalized coordinates to VLM image pixels
+        img_w = detection["vlm_image_w"]
+        img_h = detection["vlm_image_h"]
+
+        # Step 3 — Map parts coordinates directly to the original VLM image size (no crop offset)
+        adjusted_parts = []
+        for part in detection["parts"]:
+            px1_n, py1_n, px2_n, py2_n = part["bbox"]
+            px1 = int(px1_n * img_w)
+            py1 = int(py1_n * img_h)
+            px2 = int(px2_n * img_w)
+            py2 = int(py2_n * img_h)
+
+            px1 = max(0, min(px1, img_w - 1))
+            py1 = max(0, min(py1, img_h - 1))
+            px2 = max(px1 + 1, min(px2, img_w))
+            py2 = max(py1 + 1, min(py2, img_h))
+
+            adjusted_parts.append({
+                "name": part["name"],
+                "bbox": [px1, py1, px2, py2],
+                "description": part.get("description", "No description available.")
+            })
+
+        logger.info(f"[GuideDetect] Mapping complete. Image size: {img_w}x{img_h}")
+
+        return {
+            "equipment":           detection["equipment"],
+            "equipment_bbox":      [0, 0, img_w, img_h],
+            "transparent_png_b64": detection["vlm_jpeg_b64"], # return original downscaled image
+            "parts":               adjusted_parts,
+            "vlm_used":            detection["vlm_used"],
+            "image_width":         img_w,                     # original VLM image dimensions
+            "image_height":        img_h,
+            "scene_id":            str(_uuid.uuid4()),
+        }
+
+
+    except Exception as e:
+        logger.error(f"[GuideDetect] Failed: {e}")
+        return {"event": "error", "message": str(e)}
+
+
 class VerifySceneRequest(BaseModel):
     image_b64: Optional[str] = None
     full_frame_b64: Optional[str] = None

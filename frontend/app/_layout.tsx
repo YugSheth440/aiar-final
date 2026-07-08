@@ -10,6 +10,7 @@ export default function RootLayout() {
         <GestureHandlerRootView style={{ flex: 1 }}>
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="(app)/index" />
+            <Stack.Screen name="(app)/guide-mode" />
           </Stack>
         </GestureHandlerRootView>
       </SafeAreaProvider>

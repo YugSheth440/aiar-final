@@ -132,3 +132,21 @@ export interface Hazard {
   boundingBox: BoundingBox;
   actions: ActionStep[];
 }
+
+// ─── Guide Mode ──────────────────────────────────────────────
+export interface GuidePart {
+  name: string;
+  bbox: [number, number, number, number]; // pixel coords [x1, y1, x2, y2]
+  description?: string;
+}
+
+export interface GuideModeResult {
+  equipment: string;
+  equipment_bbox: [number, number, number, number]; // pixel coords in VLM image space
+  transparent_png_b64: string;                      // base64 PNG with alpha
+  parts: GuidePart[];
+  vlm_used: 'mistral' | 'groq' | 'qwen';
+  scene_id: string;
+  image_width: number;   // actual pixel width of the image the VLM processed
+  image_height: number;  // actual pixel height of the image the VLM processed
+}

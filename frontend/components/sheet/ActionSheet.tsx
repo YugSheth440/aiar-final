@@ -43,6 +43,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Speech from 'expo-speech';
 import { BACKEND_URL } from '../../src/config';
 import { ActivityIndicator } from 'react-native';
+import { router } from 'expo-router';
+
 
 // ─── Glass Background ─────────────────────────────────────────────
 const CustomBackground = ({ style }: any) => (
@@ -181,7 +183,11 @@ function SheetBody({
 
   const handleModeSelect = async (mode: ActiveModeType) => {
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    selectMode(mode);
+    if (mode === 'guide') {
+      router.push('/(app)/guide-mode');
+    } else {
+      selectMode(mode);
+    }
   };
 
   switch (workflowState) {

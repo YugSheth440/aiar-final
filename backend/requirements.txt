@@ -6,3 +6,4 @@ python-dotenv
 pillow
 python-multipart
 websockets
+opencv-python-headless

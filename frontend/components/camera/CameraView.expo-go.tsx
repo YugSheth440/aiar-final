@@ -76,7 +76,7 @@ export function CameraView() {
           console.log('[FixSight] JSI Adapter: Capturing frame for Ask AI...');
           const photo = await ref.takePictureAsync({
             quality: 0.5,
-            skipProcessing: true,
+            skipProcessing: false,
             shutterSound: false,
           });
           if (!photo) throw new Error('Failed to capture image in Expo Go adapter');
