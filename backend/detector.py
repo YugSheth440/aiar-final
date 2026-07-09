@@ -111,6 +111,7 @@ class HazardDetector:
         hazard_focus_bbox: list,
         session_id: str,
         device_context: dict,
+        on_progress = None,
     ) -> dict:
         """Analyse a camera frame using Pixtral-12B (VLM) + Llama 3.3 70B (LLM)."""
         try:
@@ -124,6 +125,8 @@ class HazardDetector:
                 "'**Object Detection:**' containing a key 'detections' which is a list of objects and "
                 "their normalized 2D bounding boxes [x1, y1, x2, y2] (0.0 to 1.0 range)."
             )
+            if on_progress:
+                on_progress("VLM Detection…", 40)
             vlm_response = self._call_pixtral_vlm(jpeg_b64, vlm_prompt)
             
             # Extract detections for logging
@@ -139,10 +142,14 @@ Visual scene analysis from VLM:
 Device context: {device_context}.
 Tracker hint box (normalized): {hazard_focus_bbox if hazard_focus_bbox else []}.
 
-Synthesize a complete safety scene graph strictly conforming to the system prompt JSON schema.
+Synthesize a complete safety safety graph strictly conforming to the system prompt JSON schema.
 Make sure you map the spatial target coordinates from the detections above, categorize threat levels, and construct detailed remediation steps.
 """
+            if on_progress:
+                on_progress("LLM Reasoning…", 65)
             llm_response = self._call_groq_llm(SYSTEM_PROMPT, llm_user_prompt)
+            if on_progress:
+                on_progress("Generating Plan…", 85)
             result = json.loads(llm_response)
             
             # Normalise response structures
@@ -1005,6 +1012,25 @@ Rules:
             except Exception:
                 return vals
 
+        def _normalize_polygon(poly: list) -> list:
+            """Normalize a list of [x, y] coordinate pairs."""
+            normalized = []
+            try:
+                for pt in poly:
+                    if isinstance(pt, list) and len(pt) == 2:
+                        x, y = float(pt[0]), float(pt[1])
+                        # If coordinates are > 1.05, assume [0, 1000] scale
+                        if x > 1.05 or y > 1.05:
+                            x = max(0.0, min(x / 1000.0, 1.0))
+                            y = max(0.0, min(y / 1000.0, 1.0))
+                        else:
+                            x = max(0.0, min(x, 1.0))
+                            y = max(0.0, min(y, 1.0))
+                        normalized.append([x, y])
+            except Exception:
+                pass
+            return normalized
+
         def _parse_vlm_response(raw: str) -> dict | None:
             """Strip markdown fences and parse JSON. Returns None if invalid."""
             try:
@@ -1025,11 +1051,17 @@ Rules:
                 if not isinstance(data.get("parts"), list) or len(data["parts"]) == 0:
                     return None
 
-                # Normalize parts bboxes
+                # Normalize parts bboxes & polygons
                 valid_parts = []
                 for p in data["parts"]:
                     if isinstance(p.get("bbox"), list) and len(p["bbox"]) == 4:
                         p["bbox"] = _normalize_coords(p["bbox"])
+                        # Parse polygon if provided, otherwise leave empty or construct fallback
+                        poly = p.get("polygon")
+                        if isinstance(poly, list):
+                            p["polygon"] = _normalize_polygon(poly)
+                        else:
+                            p["polygon"] = []
                         valid_parts.append(p)
                 
                 if not valid_parts:
@@ -1127,7 +1159,7 @@ Rules:
                 "ar_targets": []
             }
 
-    def scan_scene(self, image_b64: str, device_context: dict) -> dict:
+    def scan_scene(self, image_b64: str, device_context: dict, on_progress = None) -> dict:
         """Single-pass scene scan: identify any electrical device and its components."""
         try:
             jpeg_b64 = self._ensure_jpeg(image_b64)
@@ -1145,6 +1177,8 @@ Rules:
                 "{\"detections\": [{\"label\": \"<component name>\", \"bbox\": [x1,y1,x2,y2]}, ...]}"
                 " where coordinates are normalised 0.0–1.0."
             )
+            if on_progress:
+                on_progress("VLM Detection…", 40)
             vlm_response = self._call_pixtral_vlm(jpeg_b64, vlm_prompt)
 
             system_prompt = (
@@ -1175,6 +1209,9 @@ Rules:
             llm_user_prompt = f"VLM Output:\n{vlm_response}\nDevice Context: {device_context}"
             models_to_try = [self.llm_fallback_model, self.llm_model]  # 8B first — faster
             
+            if on_progress:
+                on_progress("LLM Reasoning…", 65)
+
             llm_response = None
             for model in models_to_try:
                 try:
@@ -1197,6 +1234,9 @@ Rules:
             if not llm_response:
                 raise Exception("LLM failed")
                 
+            if on_progress:
+                on_progress("Generating Plan…", 85)
+
             result = json.loads(llm_response)
             scene_id = str(uuid.uuid4())
             import time

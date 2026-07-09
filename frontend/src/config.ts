@@ -50,7 +50,7 @@ const getDevHost = (): string => {
 const devHost = getDevHost();
 
 // Dynamic resolution: prefer dynamic Metro host if found, then env variable, then default fallback.
-export const BACKEND_HOST = devHost || process.env.EXPO_PUBLIC_BACKEND_IP || '10.104.181.165';
+export const BACKEND_HOST = devHost || process.env.EXPO_PUBLIC_BACKEND_IP || '10.104.181.129';
 export const BACKEND_PORT = process.env.EXPO_PUBLIC_BACKEND_PORT || '8000';
 
 export const BACKEND_URL = `http://${BACKEND_HOST}:${BACKEND_PORT}`;

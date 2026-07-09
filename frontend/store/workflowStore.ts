@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Hazard, SceneHazard, SpatialTarget, RiskLevel, ActionStep } from '../src/types';
+import type { Hazard, SceneHazard, SpatialTarget, RiskLevel, ActionStep, GuideModeResult } from '../src/types';
 import { BACKEND_URL } from '../src/config';
 import { useARTrackingStore } from './arTrackingStore';
 import * as Speech from 'expo-speech';
@@ -122,11 +122,13 @@ export interface WorkflowStore {
 
   // New state machine values
   scanningProgress: number;
+  scanningStage: string;
   activeMode: ActiveModeType;
   deviceName: string;
   deviceConfidence: number;
   deviceDescription: string;
   lastCapturedImageB64: string | null;
+  guideResult: GuideModeResult | null;
   sceneId: string | null;
   sceneVersion: number;
   taskProgress: TaskStep[];  // increments on every scene refresh or verify that changed scene
@@ -243,7 +245,9 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   workflowState: 'READY',
   manualScanTick: 0,
   scanningProgress: 0,
+  scanningStage: 'Ready',
   activeMode: null,
+  guideResult: null,
   deviceName: 'AC Induction Motor',
   deviceConfidence: 94,
   deviceDescription: 'An induction motor converts electrical power into mechanical power. Used in pumps, fans, conveyors and more.',
@@ -308,15 +312,21 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   triggerManualScan: () => set((state) => ({ manualScanTick: state.manualScanTick + 1 })),
 
   startScanningSim: () => {
-    set({ workflowState: 'SCANNING', scanningProgress: 0 });
+    set({ workflowState: 'SCANNING', scanningProgress: 0, scanningStage: 'Capturing…' });
     let current = 0;
     const interval = setInterval(() => {
       current += 5;
+      let stage = 'Capturing…';
+      if (current > 85) stage = 'Generating Plan…';
+      else if (current > 65) stage = 'LLM Reasoning…';
+      else if (current > 40) stage = 'VLM Detection…';
+      else if (current > 20) stage = 'Uploading…';
+
       if (current >= 100) {
         clearInterval(interval);
-        set({ workflowState: 'IDENTIFIED', scanningProgress: 100 });
+        set({ workflowState: 'IDENTIFIED', scanningProgress: 100, scanningStage: 'Complete' });
       } else {
-        set({ scanningProgress: current });
+        set({ scanningProgress: current, scanningStage: stage });
       }
     }, 100);
   },
@@ -330,25 +340,26 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     
     // Clear tracking offset and targets on new scan
     useARTrackingStore.getState().clear();
-    set({ workflowState: 'SCANNING', scanningProgress: 0, lastCapturedImageB64: null });
-    
-    // Simulate premium visual progress ticks
-    let progress = 0;
-    const progressInterval = setInterval(() => {
-      progress += 8;
-      if (progress < 90) {
-        set({ scanningProgress: progress });
-      }
-    }, 100);
+    set({
+      workflowState: 'SCANNING',
+      scanningProgress: 0,
+      scanningStage: 'Capturing…',
+      lastCapturedImageB64: null,
+    });
 
     try {
+      // Stage 1: Capturing photo (0% to 20%)
       const photo = await cameraRef.takePhoto({ flash: 'off' });
+      set({ scanningProgress: 20, scanningStage: 'Uploading…' });
+
+      // Stage 2: Uploading / reading file (20% to 40%)
       const response = await fetch(`file://${photo.path}`);
       const blob = await response.blob();
       
       const reader = new FileReader();
       reader.onloadend = async () => {
         const b64 = (reader.result as string).split(',')[1];
+        set({ scanningProgress: 40, scanningStage: 'VLM Detection…' });
         
         try {
           const scanRes = await fetch(`${BACKEND_URL}/scan-scene`, {
@@ -360,6 +371,8 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
           if (!scanRes.ok) throw new Error('Scan API request failed');
           const scanData = await scanRes.json();
           
+          set({ scanningProgress: 96, scanningStage: 'Generating Plan…' });
+
           const detectedDevice = scanData.device || 'Unknown Device';
           const detectedConfidence = Math.round((scanData.confidence || 0.5) * 100);
           const detectedSummary = scanData.summary || '';
@@ -402,22 +415,22 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
             components: (scanData.components || []).map((c: any) => c.name || c.label).filter(Boolean),
           };
 
-          clearInterval(progressInterval);
           set({
             workflowState: 'IDENTIFIED',
             scanningProgress: 100,
+            scanningStage: 'Complete',
             deviceName: detectedDevice,
             deviceConfidence: detectedConfidence,
             deviceDescription: detectedSummary,
             lastCapturedImageB64: b64,
+            guideResult: scanData.guide_result || null,
             sceneId: newSceneId,
             sceneSummary: newSceneSummary,
           });
           
         } catch (apiError) {
           console.error('[Scan] API failed:', apiError);
-          clearInterval(progressInterval);
-          set({ workflowState: 'READY', scanningProgress: 0 });
+          set({ workflowState: 'READY', scanningProgress: 0, scanningStage: 'Ready' });
           alert("Identification failed. Please ensure the backend is running and online.");
         }
       };
@@ -425,8 +438,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       
     } catch (e) {
       console.error('[Scan] Photo capture failed:', e);
-      clearInterval(progressInterval);
-      set({ workflowState: 'READY', scanningProgress: 0 });
+      set({ workflowState: 'READY', scanningProgress: 0, scanningStage: 'Ready' });
       alert("Failed to capture image.");
     }
   },

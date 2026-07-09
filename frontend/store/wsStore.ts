@@ -63,6 +63,14 @@ function handleMessage(raw: string) {
       return;
     }
 
+    if (data.event === 'scan_progress') {
+      const progress = data.progress as number;
+      const stage = data.stage as string;
+      useWorkflowStore.getState().setScanningProgress(progress);
+      useWorkflowStore.setState({ scanningStage: stage });
+      return;
+    }
+
     if (data.event !== 'scene_analysis_complete') return;
 
     // Chat response

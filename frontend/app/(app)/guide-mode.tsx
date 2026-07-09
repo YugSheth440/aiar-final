@@ -8,6 +8,7 @@ import {
   useWindowDimensions,
   ActivityIndicator,
   StatusBar,
+  Image,
 } from 'react-native';
 import { CameraView as ExpoCamera, useCameraPermissions } from 'expo-camera';
 import Animated, {
@@ -177,6 +178,25 @@ export default function GuideModeScreen() {
   type Phase = 'capture' | 'processing' | 'result';
   const [phase, setPhase] = useState<Phase>('capture');
   const [result, setResult] = useState<GuideModeResult | null>(null);
+  const [capturedUri, setCapturedUri] = useState<string | null>(null);
+  const [cameraKey, setCameraKey] = useState(0);
+  const isCameraReadyRef = useRef(false);
+
+  // Reset ready state when camera remounts
+  useEffect(() => {
+    isCameraReadyRef.current = false;
+  }, [cameraKey]);
+
+  const waitUntilCameraReady = async (timeoutMs = 3000) => {
+    const start = Date.now();
+    while (!isCameraReadyRef.current) {
+      if (Date.now() - start > timeoutMs) {
+        console.warn('[FixSight] Guide camera ready timeout — proceeding anyway');
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+  };
 
   const [steps, setSteps] = useState<ProcessingStep[]>([
     { label: 'Image captured',             status: 'pending' },
@@ -193,13 +213,18 @@ export default function GuideModeScreen() {
   };
 
   const lastCapturedImageB64 = useWorkflowStore(s => s.lastCapturedImageB64);
+  const guideResult = useWorkflowStore(s => s.guideResult);
 
-  // Trigger analysis automatically if we already have an image from the main scan
+  // Transition instantly if Guide result is already cached from the main scan
   useEffect(() => {
-    if (lastCapturedImageB64) {
+    if (guideResult) {
+      console.log('[FixSight] Loading cached Guide results instantly ✓');
+      setResult(guideResult);
+      setPhase('result');
+    } else if (lastCapturedImageB64) {
       analyzeExistingImage(lastCapturedImageB64);
     }
-  }, [lastCapturedImageB64]);
+  }, [guideResult, lastCapturedImageB64]);
 
   const analyzeExistingImage = async (imageB64: string) => {
     // Reset steps
@@ -245,6 +270,8 @@ export default function GuideModeScreen() {
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
+      await waitUntilCameraReady();
+
       // Step 1 — Capture photo WITH base64 directly (avoids FileSystem.EncodingType issue)
       // Use low quality (0.3) — the backend will re-compress to 768px anyway,
       // so we don't need a full-res 12MP photo here. This cuts the payload from ~5MB to ~200KB.
@@ -254,6 +281,8 @@ export default function GuideModeScreen() {
         skipProcessing: false,
       });
 
+      // Freeze view with a static photo snapshot to avoid blackout
+      setCapturedUri(photo.uri);
       setPhase('processing');
       updateStep(0, 'done');
       updateStep(1, 'active');
@@ -270,11 +299,15 @@ export default function GuideModeScreen() {
       updateStep(1, 'done');
       updateStep(2, 'done');
 
+      // Remount the camera to reset the Android hardware preview stream
+      setCameraKey((k) => k + 1);
+
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setResult(data);
       setPhase('result');
 
     } catch (err: any) {
+      setCapturedUri(null);
       setPhase('capture');
       Alert.alert(
         'Detection Failed',
@@ -305,12 +338,30 @@ export default function GuideModeScreen() {
     <View style={styles.root}>
       <StatusBar barStyle="light-content" />
 
+      {/* Persistent live camera background */}
+      <ExpoCamera
+        key={`camera-${cameraKey}`}
+        ref={cameraRef}
+        style={StyleSheet.absoluteFill}
+        facing="back"
+        onCameraReady={() => {
+          isCameraReadyRef.current = true;
+          console.log('[FixSight] Guide Camera is ready ✓');
+        }}
+      />
+
+      {/* Static snapshot placeholder to prevent blackout during hardware warm-up */}
+      {capturedUri && phase !== 'result' && (
+        <Image
+          source={{ uri: capturedUri }}
+          style={StyleSheet.absoluteFill}
+          resizeMode="cover"
+        />
+      )}
+
       {/* ── PHASE: Capture ──────────────────────────────────── */}
       {phase === 'capture' && (
         <Animated.View entering={FadeIn.duration(300)} style={StyleSheet.absoluteFill}>
-          {/* Camera */}
-          <ExpoCamera ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" />
-
           {/* Dark overlay tint */}
           <View style={styles.cameraTint} />
 
@@ -492,7 +543,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 24,
-    backgroundColor: '#080d1a',
+    backgroundColor: 'rgba(8, 13, 26, 0.85)',
     paddingHorizontal: 32,
   },
   processingTitle: {

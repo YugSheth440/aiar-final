@@ -21,7 +21,7 @@ import { useInteractiveGuideLoop } from '../../hooks/useInteractiveGuideLoop';
 
 // ─── Circular progress scanning overlay ───────────────────────────
 function ScanningOverlay() {
-  const { workflowState, scanningProgress } = useWorkflowStore();
+  const { workflowState, scanningProgress, scanningStage } = useWorkflowStore();
 
   if (workflowState !== 'SCANNING') return null;
 
@@ -61,7 +61,7 @@ function ScanningOverlay() {
             </Svg>
             <View style={styles.progressTextContainer}>
               <Text style={styles.progressPercent}>{scanningProgress}%</Text>
-              <Text style={styles.progressText}>Analyzing</Text>
+              <Text style={styles.progressText}>{scanningStage || 'Analyzing'}</Text>
             </View>
           </View>
           <Text style={styles.steadyText}>Keep camera steady for best results</Text>

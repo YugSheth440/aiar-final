@@ -52,7 +52,7 @@ export function ComponentLabel({
 
   const pillBorderColor = isSelected ? themeGreen : 'rgba(16, 185, 129, 0.3)';
   const pillShadowColor = isSelected ? themeGreen : 'rgba(0, 0, 0, 0.5)';
-  const pillBgColor = isSelected ? 'rgba(16, 185, 129, 0.14)' : 'rgba(8, 13, 26, 0.9)';
+  const pillBgColor = isSelected ? 'rgba(16, 185, 129, 0.14)' : 'rgba(8, 13, 26, 0.7)';
 
   return (
     <Animated.View
@@ -66,6 +66,7 @@ export function ComponentLabel({
           shadowColor:     pillShadowColor,
           backgroundColor: pillBgColor,
           borderWidth:     isSelected ? 1.6 : 1.0,
+          opacity:         isSelected ? 1.0 : 0.22,
         },
       ]}
     >

@@ -74,9 +74,27 @@ def health():
         return {"status": "degraded", "error": str(e)}
 
 
+active_websockets = set()
+
+async def broadcast_progress(stage: str, progress: int):
+    disconnected = set()
+    for ws in active_websockets:
+        try:
+            await ws.send_json({
+                "event": "scan_progress",
+                "stage": stage,
+                "progress": progress
+            })
+        except Exception:
+            disconnected.add(ws)
+    for ws in disconnected:
+        active_websockets.discard(ws)
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
+    active_websockets.add(websocket)
     try:
         # Validate detector on first connection
         try:
@@ -89,6 +107,13 @@ async def websocket_endpoint(websocket: WebSocket):
             })
             await websocket.close()
             return
+
+        loop = asyncio.get_running_loop()
+        def sync_progress_callback(stage: str, progress: int):
+            asyncio.run_coroutine_threadsafe(
+                broadcast_progress(stage, progress),
+                loop
+            )
 
         while True:
             raw = await websocket.receive_text()
@@ -110,6 +135,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     payload.get("hazard_focus_bbox", []),
                     payload.get("session_id", "default"),
                     payload.get("device_context", {}),
+                    sync_progress_callback
                 )
 
                 hazard_count = len(result.get("hazards", []))
@@ -142,6 +168,8 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.send_json({"event": "error", "message": str(e)})
         except Exception:
             pass
+    finally:
+        active_websockets.discard(websocket)
 
 
 @app.post("/reset")
@@ -370,14 +398,80 @@ class GuideRequest(BaseModel):
 
 @app.post("/scan-scene")
 async def scan_scene_endpoint(req: ScanSceneRequest):
+    import uuid as _uuid
     try:
         detector = get_detector()
-        result = await asyncio.to_thread(
-            detector.scan_scene,
-            req.get_image(),
-            req.device_context,
+        loop = asyncio.get_running_loop()
+        def sync_progress_callback(stage: str, progress: int):
+            asyncio.run_coroutine_threadsafe(
+                broadcast_progress(stage, progress),
+                loop
+            )
+
+        async def run_scan():
+            return await asyncio.to_thread(
+                detector.scan_scene,
+                req.get_image(),
+                req.device_context,
+                sync_progress_callback
+            )
+
+        async def run_guide():
+            try:
+                detection = await asyncio.to_thread(
+                    detector.detect_equipment_guide,
+                    req.get_image(),
+                )
+                img_w = detection["vlm_image_w"]
+                img_h = detection["vlm_image_h"]
+
+                adjusted_parts = []
+                for part in detection["parts"]:
+                    px1_n, py1_n, px2_n, py2_n = part["bbox"]
+                    px1 = max(0, min(int(px1_n * img_w), img_w - 1))
+                    py1 = max(0, min(int(py1_n * img_h), img_h - 1))
+                    px2 = max(px1 + 1, min(int(px2_n * img_w), img_w))
+                    py2 = max(py1 + 1, min(int(py2_n * img_h), img_h))
+
+                    scaled_poly = []
+                    poly = part.get("polygon")
+                    if isinstance(poly, list):
+                        for pt in poly:
+                            if isinstance(pt, list) and len(pt) == 2:
+                                px = max(0, min(int(pt[0] * img_w), img_w - 1))
+                                py = max(0, min(int(pt[1] * img_h), img_h - 1))
+                                scaled_poly.append([px, py])
+
+                    adjusted_parts.append({
+                        "name": part["name"],
+                        "bbox": [px1, py1, px2, py2],
+                        "polygon": scaled_poly,
+                        "description": part.get("description", "No description available.")
+                    })
+
+                return {
+                    "equipment":           detection["equipment"],
+                    "equipment_bbox":      [0, 0, img_w, img_h],
+                    "transparent_png_b64": detection["vlm_jpeg_b64"],
+                    "parts":               adjusted_parts,
+                    "vlm_used":            detection["vlm_used"],
+                    "image_width":         img_w,
+                    "image_height":        img_h,
+                    "scene_id":            str(_uuid.uuid4()),
+                }
+            except Exception as e:
+                logger.error(f"[ScanScene Guide Parallel] Failed: {e}")
+                return None
+
+        scan_result, guide_result = await asyncio.gather(
+            run_scan(),
+            run_guide()
         )
-        return result
+
+        if scan_result and isinstance(scan_result, dict):
+            scan_result["guide_result"] = guide_result
+
+        return scan_result
     except Exception as e:
         return {"event": "error", "message": str(e)}
 
@@ -506,9 +600,22 @@ async def guide_detect_endpoint(req: GuideDetectRequest):
             px2 = max(px1 + 1, min(px2, img_w))
             py2 = max(py1 + 1, min(py2, img_h))
 
+            # Scale polygon coordinates to pixel space
+            scaled_poly = []
+            poly = part.get("polygon")
+            if isinstance(poly, list):
+                for pt in poly:
+                    if isinstance(pt, list) and len(pt) == 2:
+                        px = int(pt[0] * img_w)
+                        py = int(pt[1] * img_h)
+                        px = max(0, min(px, img_w - 1))
+                        py = max(0, min(py, img_h - 1))
+                        scaled_poly.append([px, py])
+
             adjusted_parts.append({
                 "name": part["name"],
                 "bbox": [px1, py1, px2, py2],
+                "polygon": scaled_poly,
                 "description": part.get("description", "No description available.")
             })
 
@@ -630,3 +737,112 @@ async def refresh_scene_endpoint(req: RefreshSceneRequest):
         return result
     except Exception as e:
         return {"event": "error", "message": str(e)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Guide Mode Voice Assistant — contextual LLM query (text-only, no VLM)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class GuideAskRequest(BaseModel):
+    user_query: str
+    equipment: str
+    parts: List[Any] = []           # list of {name, description} from the VLM scan
+    recent_turns: List[Any] = []    # last 3 Q&A turns (sliding window)
+
+
+@app.post("/mode/guide-ask")
+async def guide_ask_endpoint(req: GuideAskRequest):
+    """
+    Text-only LLM call to answer a user voice query in the context of the scanned device.
+    Uses Groq (Llama-3.1 70B) — very fast and free.
+    Returns either:
+      { "response_type": "steps",   "query": "...", "steps": [{"stepNumber":1,"title":"...","description":"..."}] }
+      { "response_type": "message", "query": "...", "text": "..." }
+    """
+    try:
+        api_keys_str = os.environ.get("GROQ_API_KEY", "")
+        api_keys = [k.strip() for k in api_keys_str.split(",") if k.strip()]
+        if not api_keys:
+            raise HTTPException(status_code=500, detail="GROQ_API_KEY not configured")
+
+        from groq import Groq
+
+        # Build a concise parts summary for the system prompt
+        parts_text = "\n".join(
+            f"  - {p.get('name', '')}: {p.get('description', '')}"
+            for p in req.parts[:10]           # max 10 parts to limit prompt size
+        ) if req.parts else "  (no parts data)"
+
+        # Build sliding window conversation history (last 3 turns)
+        history_msgs = []
+        for turn in req.recent_turns[-6:]:    # 3 Q&A pairs = 6 messages max
+            role = turn.get("role", "user")
+            content = turn.get("content", "")
+            if role in ("user", "assistant") and content:
+                history_msgs.append({"role": role, "content": content})
+
+        system_prompt = f"""You are a precise technical assistant helping a user work with a: {req.equipment}
+
+Detected components:
+{parts_text}
+
+RESPONSE FORMAT:
+- If the answer involves a sequence of actions (steps), respond with ONLY valid JSON:
+  {{"response_type": "steps", "steps": [{{"stepNumber": 1, "title": "Short title", "description": "Full instruction", "target_component": "<exact name of matching component from list above, or null if none>"}}, ...]}}
+- If the answer is a short single fact or direct reply, respond with ONLY valid JSON:
+  {{"response_type": "message", "text": "Your direct answer here"}}
+
+Rules:
+- Never write prose outside the JSON.
+- Steps must be actionable and concrete. Max 6 steps.
+- Keep descriptions under 25 words each.
+- For each step, if a specific detected component is involved or needs action (e.g. unplugging a Power Cord, typing on a Keyboard, checking a Fan), write its exact name in "target_component" matching one from the list above. If no component is involved, set it to null.
+- Tailor the answer specifically to the {req.equipment} and its detected components above."""
+
+        messages = [{"role": "system", "content": system_prompt}]
+        messages.extend(history_msgs)
+        messages.append({"role": "user", "content": req.user_query})
+
+        last_err = None
+        for api_key in api_keys:
+            try:
+                client = Groq(api_key=api_key)
+                completion = client.chat.completions.create(
+                    model="llama-3.1-8b-instant",   # fast, free tier friendly
+                    messages=messages,
+                    temperature=0.3,
+                    max_tokens=600,
+                )
+                raw = completion.choices[0].message.content.strip()
+                logger.info(f"[GuideAsk] Raw LLM response: {raw[:200]}")
+
+                # Strip markdown fences if present
+                if raw.startswith("```"):
+                    raw = "\n".join(raw.split("\n")[1:])
+                    raw = raw.rstrip("`").strip()
+
+                data = json.loads(raw)
+                data["query"] = req.user_query
+                return data
+
+            except json.JSONDecodeError:
+                logger.warning(f"[GuideAsk] JSON parse failed, raw: {raw[:200]}")
+                return {
+                    "response_type": "message",
+                    "query": req.user_query,
+                    "text": raw  # return raw text as fallback
+                }
+            except Exception as e:
+                last_err = e
+                logger.warning(f"[GuideAsk] Key failed: {e}")
+                continue
+
+        raise last_err or Exception("All API keys failed")
+
+    except Exception as e:
+        logger.error(f"[GuideAsk] Fatal error: {e}")
+        return {
+            "response_type": "message",
+            "query": req.user_query,
+            "text": f"I encountered an error answering that. Please try again."
+        }

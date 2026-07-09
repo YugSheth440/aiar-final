@@ -137,6 +137,7 @@ export interface Hazard {
 export interface GuidePart {
   name: string;
   bbox: [number, number, number, number]; // pixel coords [x1, y1, x2, y2]
+  polygon?: [number, number][];           // pixel coords [[x1, y1], [x2, y2], ...]
   description?: string;
 }
 

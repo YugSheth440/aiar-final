@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useCallback } from 'react';
-import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import React, { useEffect, useRef, useCallback, useState } from 'react';
+import { StyleSheet, Text, View, useWindowDimensions, Image } from 'react-native';
 import { CameraView as ExpoCamera, useCameraPermissions } from 'expo-camera';
 import Animated, {
   useSharedValue,
@@ -50,7 +50,7 @@ function ScanningLaser({ active }: { active: boolean }) {
     >
       {/* Sci-fi blue HUD overlay scan tint */}
       <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(59, 130, 246, 0.04)' }]} />
-      
+
       {/* Glowing Moving scan line */}
       <Animated.View style={[styles.laserLine, { width }, animatedStyle]}>
         <View style={styles.laserGlow} />
@@ -62,11 +62,38 @@ function ScanningLaser({ active }: { active: boolean }) {
 // ── Component for Expo Go ───────────────────────────────────────────────────
 export function CameraView() {
   const [permission, requestPermission] = useCameraPermissions();
-  const { facing, torchEnabled, setCameraRef, startAnalysis } = useWorkflowStore();
+  const { facing, torchEnabled, setCameraRef, startAnalysis, workflowState } = useWorkflowStore();
   const { markAnalysisSent, analysisStatus, reset: resetScene } = useSceneStore();
   const sendSceneFrame = useWsStore((s) => s.sendSceneFrame);
 
   const localCameraRef = useRef<any>(null);
+  const [cameraKey, setCameraKey] = React.useState(0);
+  const [capturedUri, setCapturedUri] = useState<string | null>(null);
+  const isCameraReadyRef = useRef(false);
+
+  // Reset ready state when camera remounts
+  useEffect(() => {
+    isCameraReadyRef.current = false;
+  }, [cameraKey]);
+
+  const waitUntilCameraReady = useCallback(async (timeoutMs = 3000) => {
+    const start = Date.now();
+    while (!isCameraReadyRef.current) {
+      if (Date.now() - start > timeoutMs) {
+        console.warn('[FixSight] Camera ready timeout — proceeding anyway');
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+  }, []);
+
+  // Clear frozen photo snapshot when analysis finishes
+  useEffect(() => {
+    const isScanningOrAnalyzing = analysisStatus === 'analyzing' || workflowState === 'SCANNING';
+    if (!isScanningOrAnalyzing) {
+      setCapturedUri(null);
+    }
+  }, [analysisStatus, workflowState]);
 
   const onCameraRef = useCallback((ref: any) => {
     localCameraRef.current = ref;
@@ -74,15 +101,25 @@ export function CameraView() {
       const adapterRef = {
         takePhoto: async (options?: any) => {
           console.log('[FixSight] JSI Adapter: Capturing frame for Ask AI...');
+          await waitUntilCameraReady();
           const photo = await ref.takePictureAsync({
             quality: 0.5,
+            base64: true,
             skipProcessing: false,
             shutterSound: false,
           });
           if (!photo) throw new Error('Failed to capture image in Expo Go adapter');
+
+          // Freeze view with a static photo snapshot to avoid blackout
+          setCapturedUri(photo.uri);
+
+          // Force remount to reset the hardware capture session
+          setCameraKey((k) => k + 1);
+
           const cleanPath = photo.uri.replace('file://', '');
           return {
             path: cleanPath,
+            base64: photo.base64
           };
         },
       };
@@ -90,7 +127,7 @@ export function CameraView() {
     } else {
       setCameraRef(null);
     }
-  }, [setCameraRef]);
+  }, [setCameraRef, waitUntilCameraReady]);
 
   // Request permissions on mount
   useEffect(() => {
@@ -103,11 +140,11 @@ export function CameraView() {
   useEffect(() => {
     let subscription: any = null;
     Gyroscope.setUpdateInterval(16); // ~60Hz update rate
-    
+
     subscription = Gyroscope.addListener((data) => {
       // Scale factor to map angular velocity (rad/s) to screen pixels
       const scale = 500;
-      
+
       // Pitch/Yaw updates to offset camera motion
       arOffsetX.value = arOffsetX.value - (data.y * 0.016) * scale;
       arOffsetY.value = arOffsetY.value + (data.x * 0.016) * scale;
@@ -143,30 +180,38 @@ export function CameraView() {
     try {
       if (!localCameraRef.current) return;
       console.log('[FixSight] Expo Go Mode: Capturing scan frame...');
-      
+
       resetScene();
       startAnalysis();
+
+      await waitUntilCameraReady();
 
       // Take a picture and get base64 directly from expo-camera
       const photo = await localCameraRef.current.takePictureAsync({
         base64: true,
         quality: 0.5,
-        skipProcessing: true,
+        skipProcessing: false,
         shutterSound: false,
       });
 
       if (photo && photo.base64) {
         console.log(`[FixSight] Frame captured successfully! Base64 size: ${photo.base64.length}`);
         
+        // Freeze view with a static photo snapshot to avoid blackout
+        setCapturedUri(photo.uri);
+
         // Send base64 frame to backend via WebSocket (empty bounding box for general VLM query)
         sendSceneFrame(photo.base64, []);
-        
+
         markAnalysisSent();
       } else {
         console.error('[FixSight] Failed to generate base64 string from captured picture.');
         useSceneStore.getState().reset();
         useWorkflowStore.getState().reset();
       }
+
+      // Remount camera to reset the hardware capture session and prevent Android preview freeze/blackout
+      setCameraKey((k) => k + 1);
     } catch (err) {
       console.error('[FixSight] Error during expo-camera capture:', err);
       useSceneStore.getState().reset();
@@ -195,15 +240,29 @@ export function CameraView() {
   return (
     <>
       <ExpoCamera
+        key={`camera-${cameraKey}`}
         ref={onCameraRef}
         style={StyleSheet.absoluteFill}
         facing={facing}
         enableTorch={torchEnabled}
+        onCameraReady={() => {
+          isCameraReadyRef.current = true;
+          console.log('[FixSight] Expo Camera is ready ✓');
+        }}
       />
-      
+
+      {/* Static snapshot placeholder to prevent blackout during hardware warm-up */}
+      {capturedUri && (
+        <Image
+          source={{ uri: capturedUri }}
+          style={StyleSheet.absoluteFill}
+          resizeMode="cover"
+        />
+      )}
+
       {/* 2.5D AR Spatial Overlays */}
       <AROverlayLayer />
-      
+
       {/* Premium Video-Scanning Illusion Laser Effect */}
       <ScanningLaser active={isAnalyzing} />
     </>
