@@ -57,7 +57,7 @@ function ScanReticle({ size = 240 }: { size?: number }) {
 
   const bLen = 28; // bracket arm length
   const bW   = 3;  // bracket arm thickness
-  const col  = '#00d4ff';
+  const col  = '#10B981';
 
   const corner = (top: number, left: number, rotX: number, rotY: number) => (
     <Animated.View
@@ -116,7 +116,7 @@ function ProgressRing() {
           cy={r}
         />
         <Circle
-          stroke="#00d4ff"
+          stroke="#10B981"
           fill="transparent"
           strokeWidth={stroke}
           strokeDasharray={`${circ * 0.7} ${circ * 0.3}`}
@@ -176,8 +176,18 @@ export default function GuideModeScreen() {
   const cameraRef = useRef<ExpoCamera>(null);
 
   type Phase = 'capture' | 'processing' | 'result';
-  const [phase, setPhase] = useState<Phase>('capture');
-  const [result, setResult] = useState<GuideModeResult | null>(null);
+
+  // ── Read cached results SYNCHRONOUSLY so the camera never mounts when
+  // we already have a result from the main scan. Using getState() here
+  // avoids the 'capture' → 'result' transition that would briefly open
+  // the camera hardware and conflict with the main screen's camera.
+  const _cachedResult = useWorkflowStore.getState().guideResult;
+  const _cachedImage  = useWorkflowStore.getState().lastCapturedImageB64;
+
+  const [phase, setPhase] = useState<Phase>(
+    _cachedResult ? 'result' : 'capture'
+  );
+  const [result, setResult] = useState<GuideModeResult | null>(_cachedResult ?? null);
   const [capturedUri, setCapturedUri] = useState<string | null>(null);
   const [cameraKey, setCameraKey] = useState(0);
   const isCameraReadyRef = useRef(false);
@@ -338,17 +348,20 @@ export default function GuideModeScreen() {
     <View style={styles.root}>
       <StatusBar barStyle="light-content" />
 
-      {/* Persistent live camera background */}
-      <ExpoCamera
-        key={`camera-${cameraKey}`}
-        ref={cameraRef}
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        onCameraReady={() => {
-          isCameraReadyRef.current = true;
-          console.log('[FixSight] Guide Camera is ready ✓');
-        }}
-      />
+      {/* Live camera background — only needed during capture/processing phases.
+          In result phase it's unnecessary and conflicts with the main screen's camera. */}
+      {phase !== 'result' && (
+        <ExpoCamera
+          key={`camera-${cameraKey}`}
+          ref={cameraRef}
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          onCameraReady={() => {
+            isCameraReadyRef.current = true;
+            console.log('[FixSight] Guide Camera is ready ✓');
+          }}
+        />
+      )}
 
       {/* Static snapshot placeholder to prevent blackout during hardware warm-up */}
       {capturedUri && phase !== 'result' && (
@@ -437,12 +450,12 @@ export default function GuideModeScreen() {
 }
 
 // ── Styles ───────────────────────────────────────────────────────────────────
-const ACCENT = '#00d4ff';
+const ACCENT = '#10B981';
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#080d1a',
+    backgroundColor: '#000',
   },
 
   // ── Top bar ──
@@ -456,7 +469,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingBottom: 10,
-    backgroundColor: 'rgba(8, 13, 26, 0.72)',
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: 'rgba(255,255,255,0.07)',
     zIndex: 20,
@@ -511,7 +524,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingTop: 20,
-    backgroundColor: 'rgba(8,13,26,0.6)',
+    backgroundColor: 'rgba(0,0,0,0.6)',
   },
   supportText: {
     color: 'rgba(255,255,255,0.3)',
@@ -531,7 +544,7 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   scanBtnText: {
-    color: '#080d1a',
+    color: '#000',
     fontSize: 15,
     fontWeight: '800',
     letterSpacing: 1.2,
@@ -543,7 +556,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 24,
-    backgroundColor: 'rgba(8, 13, 26, 0.85)',
+    backgroundColor: 'rgba(0, 0, 0, 0.85)',
     paddingHorizontal: 32,
   },
   processingTitle: {
@@ -576,7 +589,7 @@ const styles = StyleSheet.create({
   },
   stepIconActive: {
     borderColor: ACCENT,
-    backgroundColor: 'rgba(0,212,255,0.08)',
+    backgroundColor: 'rgba(16,185,129,0.08)',
   },
   stepIconPending: {
     borderColor: 'rgba(255,255,255,0.15)',
@@ -626,7 +639,7 @@ const styles = StyleSheet.create({
     borderRadius: 50,
   },
   permissionBtnText: {
-    color: '#080d1a',
+    color: '#000',
     fontSize: 14,
     fontWeight: '700',
   },

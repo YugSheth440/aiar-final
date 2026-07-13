@@ -2,27 +2,21 @@ import React, { useEffect } from 'react';
 import { View, StyleSheet, Text, Pressable } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { CameraView } from '../../components/camera/CameraView';
-import { AROverlay } from '../../components/ar/AROverlay';
 import { StatusCapsule } from '../../components/capsule/StatusCapsule';
 import { LeftControls } from '../../components/ui/LeftControls';
-import { ActionSheet } from '../../components/sheet/ActionSheet';
 import { useWsStore } from '../../store/wsStore';
-import { useWorkflowStore, WorkflowState, ActiveModeType } from '../../store/workflowStore';
-import { ChatBubble } from '../../components/ui/ChatBubble';
-import { VoiceAssistantPanel } from '../../components/ui/VoiceAssistantPanel';
+import { useWorkflowStore } from '../../store/workflowStore';
 import { BlurView } from 'expo-blur';
 import Svg, { Circle } from 'react-native-svg';
-import {
-  useAudioRecorder,
-  useAudioRecorderState,
-  RecordingPresets,
-} from 'expo-audio';
-import { useInteractiveGuideLoop } from '../../hooks/useInteractiveGuideLoop';
+import { GuideModeViewer } from '../../components/guide/GuideModeViewer';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ChevronLeft } from 'lucide-react-native';
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import type { GuideModeResult } from '../../src/types';
 
-// ─── Circular progress scanning overlay ───────────────────────────
+// ─── Scanning progress overlay ────────────────────────────────────────────────
 function ScanningOverlay() {
   const { workflowState, scanningProgress, scanningStage } = useWorkflowStore();
-
   if (workflowState !== 'SCANNING') return null;
 
   const radius = 90;
@@ -33,35 +27,22 @@ function ScanningOverlay() {
 
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="none">
-      <View style={styles.scanningOverlayContainer}>
-        <BlurView intensity={25} tint="dark" style={styles.scanningOverlayBlur}>
-          <View style={styles.progressCircleContainer}>
-            <Svg height={radius * 2} width={radius * 2} style={styles.svgRotate}>
-              {/* Background Gray Ring */}
+      <View style={styles.scanningContainer}>
+        <BlurView intensity={25} tint="dark" style={styles.scanningBlur}>
+          <View style={styles.progressCircle}>
+            <Svg height={radius * 2} width={radius * 2} style={{ transform: [{ rotate: '-90deg' }] }}>
+              <Circle stroke="rgba(255,255,255,0.08)" fill="transparent" strokeWidth={stroke} r={normalizedRadius} cx={radius} cy={radius} />
               <Circle
-                stroke="rgba(255,255,255,0.08)"
-                fill="transparent"
-                strokeWidth={stroke}
-                r={normalizedRadius}
-                cx={radius}
-                cy={radius}
-              />
-              {/* Foreground Green Progress Ring */}
-              <Circle
-                stroke="#10B981"
-                fill="transparent"
-                strokeWidth={stroke}
-                strokeDasharray={circumference + ' ' + circumference}
+                stroke="#10B981" fill="transparent" strokeWidth={stroke}
+                strokeDasharray={`${circumference} ${circumference}`}
                 strokeDashoffset={strokeDashoffset}
                 strokeLinecap="round"
-                r={normalizedRadius}
-                cx={radius}
-                cy={radius}
+                r={normalizedRadius} cx={radius} cy={radius}
               />
             </Svg>
-            <View style={styles.progressTextContainer}>
+            <View style={styles.progressText}>
               <Text style={styles.progressPercent}>{scanningProgress}%</Text>
-              <Text style={styles.progressText}>{scanningStage || 'Analyzing'}</Text>
+              <Text style={styles.progressLabel}>{scanningStage || 'Analyzing'}</Text>
             </View>
           </View>
           <Text style={styles.steadyText}>Keep camera steady for best results</Text>
@@ -71,108 +52,112 @@ function ScanningOverlay() {
   );
 }
 
+// ─── Guide Mode overlay (no navigation — camera stays live) ───────────────────
+function GuideModeOverlay({ result, onDismiss }: { result: GuideModeResult; onDismiss: () => void }) {
+  const insets = useSafeAreaInsets();
+  return (
+    <Animated.View entering={FadeIn.duration(280)} exiting={FadeOut.duration(200)} style={styles.guideOverlay}>
+      <View style={[styles.guideTopBar, { paddingTop: insets.top + 8 }]}>
+        <Pressable style={styles.guideBackBtn} onPress={onDismiss}>
+          <ChevronLeft color="#fff" size={20} />
+        </Pressable>
+        <Text style={styles.guideTopTitle} numberOfLines={1}>{result.equipment}</Text>
+        <View style={{ width: 38 }} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <GuideModeViewer result={result} />
+      </View>
+    </Animated.View>
+  );
+}
+
+// ─── Main screen ──────────────────────────────────────────────────────────────
 export default function CameraScreen() {
-  const connect = useWsStore((s) => s.connect);
   const disconnect = useWsStore((s) => s.disconnect);
+  const workflowState = useWorkflowStore((s) => s.workflowState);
+  const setWorkflowState = useWorkflowStore((s) => s.setWorkflowState);
+  const storeGuideResult = useWorkflowStore((s) => s.guideResult);
 
-  // --- Interactive Guide Loop Setup ---
-  useInteractiveGuideLoop();
+  const [guideResult, setGuideResult] = React.useState<GuideModeResult | null>(null);
 
-  // Disable legacy WebSocket connection since HazardDetector is deprecated
+  // Kill legacy WebSocket on mount
+  useEffect(() => { disconnect(); }, []);
+
+  // Auto-show guide overlay when scan + guide-detect both complete
   useEffect(() => {
-    disconnect(); // Force kill any lingering background reconnect loops from hot reloads
-  }, []);
-
-  // Lifted Audio Recorders to prevent native crashes on component unmount
-  const sheetAudioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const sheetRecorderState = useAudioRecorderState(sheetAudioRecorder);
-  const [sheetIsTranscribing, setSheetIsTranscribing] = React.useState(false);
+    if (workflowState === 'GUIDE_READY' && storeGuideResult) {
+      setWorkflowState('READY');
+      setGuideResult(storeGuideResult);
+    }
+  }, [workflowState, storeGuideResult]);
 
   return (
-    <GestureHandlerRootView style={styles.container}>
-      <View style={styles.container}>
+    <GestureHandlerRootView style={styles.root}>
+      <View style={styles.root}>
+        {/* ── Always-on camera ── */}
         <CameraView />
-        <AROverlay />
+
+        {/* ── HUD overlays ── */}
         <StatusCapsule />
         <LeftControls />
         <ScanningOverlay />
-        <View style={styles.sheetContainer} pointerEvents="box-none">
-          <ActionSheet
-            audioRecorder={sheetAudioRecorder}
-            recorderState={sheetRecorderState}
-            isTranscribing={sheetIsTranscribing}
-            setIsTranscribing={setSheetIsTranscribing}
+
+        {/* ── Guide Mode result overlay (no navigation, camera stays live) ── */}
+        {guideResult && (
+          <GuideModeOverlay
+            result={guideResult}
+            onDismiss={() => setGuideResult(null)}
           />
-        </View>
-        <ChatBubble />
-        <VoiceAssistantPanel />
+        )}
       </View>
     </GestureHandlerRootView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
     backgroundColor: '#000',
   },
-  sheetContainer: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-    zIndex: 9999,
-    elevation: 9999,
-  },
-  // Scanning Overlay
-  scanningOverlayContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  scanningOverlayBlur: {
-    padding: 30,
-    borderRadius: 24,
-    overflow: 'hidden',
-    alignItems: 'center',
+
+  // ── Scanning overlay ──
+  scanningContainer: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  scanningBlur: {
+    padding: 30, borderRadius: 24, overflow: 'hidden', alignItems: 'center',
     backgroundColor: 'rgba(15, 18, 25, 0.45)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.08)',
   },
-  progressCircleContainer: {
-    width: 180,
-    height: 180,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
+  progressCircle: { width: 180, height: 180, alignItems: 'center', justifyContent: 'center', position: 'relative' },
+  progressText: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
+  progressPercent: { fontSize: 32, fontWeight: '800', color: '#fff' },
+  progressLabel: {
+    fontSize: 12, fontWeight: '600', color: 'rgba(255,255,255,0.4)',
+    textTransform: 'uppercase', letterSpacing: 0.8, marginTop: 2,
   },
-  svgRotate: {
-    transform: [{ rotate: '-90deg' }],
+  steadyText: { fontSize: 13, color: 'rgba(255,255,255,0.7)', fontWeight: '500', marginTop: 18, textAlign: 'center' },
+
+  // ── Guide overlay ──
+  guideOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#000',
+    zIndex: 10000,
+    elevation: 10000,
+    flex: 1,
   },
-  progressTextContainer: {
-    position: 'absolute',
-    alignItems: 'center',
-    justifyContent: 'center',
+  guideTopBar: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingHorizontal: 16, paddingBottom: 10,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.07)',
+    zIndex: 20,
   },
-  progressPercent: {
-    fontSize: 32,
-    fontWeight: '800',
-    color: '#fff',
+  guideBackBtn: {
+    width: 38, height: 38, borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center', justifyContent: 'center',
   },
-  progressText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: 'rgba(255,255,255,0.4)',
-    textTransform: 'uppercase',
-    letterSpacing: 0.8,
-    marginTop: 2,
-  },
-  steadyText: {
-    fontSize: 13,
-    color: 'rgba(255,255,255,0.7)',
-    fontWeight: '500',
-    marginTop: 18,
-    textAlign: 'center',
+  guideTopTitle: {
+    flex: 1, color: '#fff', fontSize: 15, fontWeight: '600',
+    textAlign: 'center', letterSpacing: 0.3,
   },
 });

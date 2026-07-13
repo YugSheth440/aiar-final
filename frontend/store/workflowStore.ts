@@ -3,6 +3,7 @@ import type { Hazard, SceneHazard, SpatialTarget, RiskLevel, ActionStep, GuideMo
 import { BACKEND_URL } from '../src/config';
 import { useARTrackingStore } from './arTrackingStore';
 import * as Speech from 'expo-speech';
+import { detectEquipment } from '../src/api/guideMode';
 
 export type WorkflowState =
   | 'READY'
@@ -13,6 +14,7 @@ export type WorkflowState =
   | 'VOICE_ACTIVE'
   | 'VOICE_SPEAKING'
   | 'GUIDE_MODE'
+  | 'GUIDE_READY'
   | 'INTERACTIVE_GUIDE'
   | 'COMPLETED'
   | 'VOICE_SESSION_COMPLETED';
@@ -345,32 +347,46 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       scanningProgress: 0,
       scanningStage: 'Capturing…',
       lastCapturedImageB64: null,
+      guideResult: null,
     });
 
     try {
-      // Stage 1: Capturing photo (0% to 20%)
+      // Stage 1: Capture photo
       const photo = await cameraRef.takePhoto({ flash: 'off' });
       set({ scanningProgress: 20, scanningStage: 'Uploading…' });
 
-      // Stage 2: Uploading / reading file (20% to 40%)
+      // Stage 2: Read file as base64
       const response = await fetch(`file://${photo.path}`);
       const blob = await response.blob();
       
       const reader = new FileReader();
       reader.onloadend = async () => {
         const b64 = (reader.result as string).split(',')[1];
-        set({ scanningProgress: 40, scanningStage: 'VLM Detection…' });
+        set({ scanningProgress: 40, scanningStage: 'Identifying Equipment…' });
         
         try {
-          const scanRes = await fetch(`${BACKEND_URL}/scan-scene`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ image_b64: b64, device_context: { lighting: 'normal' } })
-          });
-          
-          if (!scanRes.ok) throw new Error('Scan API request failed');
-          const scanData = await scanRes.json();
-          
+          // Stage 3: Fire scan-scene (fast device ID) + guide-detect (visual analysis) in parallel
+          set({ scanningProgress: 50, scanningStage: 'Analyzing…' });
+
+          const [scanRes, guideResult] = await Promise.all([
+            fetch(`${BACKEND_URL}/scan-scene`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ image_b64: b64, device_context: { lighting: 'normal' } }),
+            }).then(r => {
+              if (!r.ok) throw new Error('Scan API request failed');
+              // bump progress when this faster call finishes
+              set({ scanningProgress: 70, scanningStage: 'Guide Analysis…' });
+              return r.json();
+            }),
+            detectEquipment(b64).catch((err: any) => {
+              // guide-detect failure is non-fatal — log and return null
+              console.warn('[Scan] guide-detect failed (non-fatal):', err?.message);
+              return null;
+            }),
+          ]);
+
+          const scanData = scanRes;
           set({ scanningProgress: 96, scanningStage: 'Generating Plan…' });
 
           const detectedDevice = scanData.device || 'Unknown Device';
@@ -387,7 +403,6 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
               statusType: c.statusType || 'success',
               box_2d: c.box_2d || c.bbox || [0,0,0,0],
             }));
-            
             set({ components: mappedComponents });
             
             const spatialTargets = scanData.components.map((c: any) => ({
@@ -404,9 +419,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
             }));
             useARTrackingStore.getState().initFromVLM(spatialTargets);
           }
-          
-          // Build sceneSummary so the voice assistant has immediate context
-          // without re-scanning when the user opens voice right after a scan.
+
           const newSceneSummary = {
             device: detectedDevice,
             confidence: detectedConfidence / 100,
@@ -415,18 +428,35 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
             components: (scanData.components || []).map((c: any) => c.name || c.label).filter(Boolean),
           };
 
-          set({
-            workflowState: 'IDENTIFIED',
-            scanningProgress: 100,
-            scanningStage: 'Complete',
-            deviceName: detectedDevice,
-            deviceConfidence: detectedConfidence,
-            deviceDescription: detectedSummary,
-            lastCapturedImageB64: b64,
-            guideResult: scanData.guide_result || null,
-            sceneId: newSceneId,
-            sceneSummary: newSceneSummary,
-          });
+          if (guideResult) {
+            // Both succeeded → go straight to guide-mode result (index.tsx will auto-navigate)
+            set({
+              workflowState: 'GUIDE_READY',
+              scanningProgress: 100,
+              scanningStage: 'Complete',
+              deviceName: detectedDevice,
+              deviceConfidence: detectedConfidence,
+              deviceDescription: detectedSummary,
+              lastCapturedImageB64: b64,
+              guideResult,
+              sceneId: newSceneId,
+              sceneSummary: newSceneSummary,
+            });
+          } else {
+            // guide-detect failed → fall back to old confirm + mode-selection flow
+            set({
+              workflowState: 'IDENTIFIED',
+              scanningProgress: 100,
+              scanningStage: 'Complete',
+              deviceName: detectedDevice,
+              deviceConfidence: detectedConfidence,
+              deviceDescription: detectedSummary,
+              lastCapturedImageB64: b64,
+              guideResult: scanData.guide_result || null,
+              sceneId: newSceneId,
+              sceneSummary: newSceneSummary,
+            });
+          }
           
         } catch (apiError) {
           console.error('[Scan] API failed:', apiError);
